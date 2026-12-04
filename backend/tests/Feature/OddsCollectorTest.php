@@ -51,6 +51,9 @@ class OddsCollectorTest extends TestCase
 
     private function fakeApi(array $payload, int $used = 2, int $remaining = 8, int $status = 200): void
     {
+        // Http::fake() appends stubs and the first match wins, so start from a fresh factory each time.
+        app()->forgetInstance(\Illuminate\Http\Client\Factory::class);
+        Http::clearResolvedInstance(\Illuminate\Http\Client\Factory::class);
         Http::fake(['*' => Http::response($payload, $status, [
             'x-requests-last' => (string) $used, 'x-requests-remaining' => (string) $remaining,
         ])]);
