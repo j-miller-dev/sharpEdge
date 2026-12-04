@@ -1,0 +1,63 @@
+# Deploy with Coolify (Docker Compose build pack, base directory = repo root).
+# Secrets (APP_KEY, ODDS_API_KEY, DB_PASSWORD) are set in Coolify's environment tab, not here.
+services:
+  web:
+    build: ./backend
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${APP_KEY}
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_DATABASE: sharpedge
+      DB_USERNAME: sharpedge
+      DB_PASSWORD: ${DB_PASSWORD}
+      ODDS_API_KEY: ${ODDS_API_KEY}
+      ODDS_REGIONS: ${ODDS_REGIONS:-us}
+      ODDS_MARKETS: ${ODDS_MARKETS:-h2h,totals}
+      ODDS_MONTHLY_CREDIT_BUDGET: ${ODDS_MONTHLY_CREDIT_BUDGET:-450}
+      AUTORUN_ENABLED: "true"            # runs migrations on deploy
+      AUTORUN_LARAVEL_MIGRATION: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  scheduler:
+    build: ./backend
+    command: ["php", "artisan", "schedule:work"]
+    environment:
+      APP_ENV: production
+      APP_KEY: ${APP_KEY}
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_DATABASE: sharpedge
+      DB_USERNAME: sharpedge
+      DB_PASSWORD: ${DB_PASSWORD}
+      ODDS_API_KEY: ${ODDS_API_KEY}
+      ODDS_REGIONS: ${ODDS_REGIONS:-us}
+      ODDS_MARKETS: ${ODDS_MARKETS:-h2h,totals}
+      ODDS_MONTHLY_CREDIT_BUDGET: ${ODDS_MONTHLY_CREDIT_BUDGET:-450}
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_started
+    restart: unless-stopped
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: sharpedge
+      POSTGRES_USER: sharpedge
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sharpedge -d sharpedge"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pgdata:

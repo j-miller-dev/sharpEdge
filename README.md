@@ -31,3 +31,14 @@ How it spends credits (cost = markets x regions per call):
 - `odds:mark-closing` flags the last pre-puck-drop snapshot of each price series (`is_closing`).
 
 Open question: which region returns Pinnacle. Check the `bookmakers` table after a first run; Pinnacle is usually in `eu`.
+
+## Deploying (Coolify on Hetzner)
+
+Status: `docker-compose.yml` and `backend/Dockerfile` are written and the compose file validates, but the image has **not been build-tested yet**. Expect to fix small things on the first deploy.
+
+1. Create a Hetzner Cloud server (CX22 or similar, Ubuntu 24.04, Falkenstein/Nuremberg or Ashburn), and install Coolify: `curl -fsSL https://cdn.coollabs.io/coolify/install.sh | sudo bash`.
+2. In Coolify: new project, resource from this GitHub repo, build pack **Docker Compose**, base directory `/`, branch `main` (once merged).
+3. Environment tab: set `APP_KEY` (`php artisan key:generate --show`), `DB_PASSWORD`, `ODDS_API_KEY`. Leave the `ODDS_*` defaults unless you change regions.
+4. Deploy. Migrations run automatically. The `scheduler` service runs `schedule:work`, which drives `odds:collect` and `odds:mark-closing`.
+5. Check: in the `scheduler` or `web` terminal, `php artisan odds:collect --force`, then `php artisan odds:usage`.
+6. Back up the `pgdata` volume (Coolify scheduled backups): your odds history cannot be rebuilt.
