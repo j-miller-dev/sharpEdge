@@ -33,7 +33,7 @@ class OddsApiClient
 
         $response = Http::baseUrl(config('odds.base_url'))
             ->timeout(20)
-            ->retry(2, 500, throw: false)
+            ->retry(2, 500, $this->shouldRetry(...), throw: false)
             ->get('sports/'.config('odds.sport').'/odds', $params + ['apiKey' => $key]);
 
         $header = fn (string $name) => $response->header($name) !== '' ? (int) $response->header($name) : null;
@@ -45,5 +45,52 @@ class OddsApiClient
             'status' => $response->status(),
             'params' => $params, // apiKey deliberately excluded from logs
         ];
+    }
+
+    /**
+     * Historical snapshot: the provider returns the closest snapshot at or before $at.
+     * Costs 10 credits per region per market. Paid plans only.
+     *
+     * @return array{snapshot_time: ?string, events: array<int, array>, credits_used: ?int, credits_remaining: ?int, status: int, message: ?string, params: array}
+     */
+    public function fetchHistoricalOdds(\Carbon\CarbonInterface $at, array $regions, array $markets): array
+    {
+        $key = config('odds.api_key');
+        if (! $key) {
+            throw new RuntimeException('ODDS_API_KEY is not set.');
+        }
+
+        $params = [
+            'regions' => implode(',', $regions),
+            'markets' => implode(',', $markets),
+            'oddsFormat' => 'decimal',
+            'dateFormat' => 'iso',
+            'date' => $at->copy()->utc()->format('Y-m-d\TH:i:s\Z'),
+        ];
+
+        $response = Http::baseUrl(config('odds.base_url'))
+            ->timeout(30)
+            ->retry(2, 500, $this->shouldRetry(...), throw: false)
+            ->get('historical/sports/'.config('odds.sport').'/odds', $params + ['apiKey' => $key]);
+
+        $header = fn (string $name) => $response->header($name) !== '' ? (int) $response->header($name) : null;
+        $ok = $response->successful();
+
+        return [
+            'snapshot_time' => $ok ? ($response->json('timestamp')) : null,
+            'events' => $ok ? ($response->json('data') ?? []) : [],
+            'credits_used' => $header('x-requests-last'),
+            'credits_remaining' => $header('x-requests-remaining'),
+            'status' => $response->status(),
+            'message' => $ok ? null : (string) ($response->json('message') ?? $response->body()),
+            'params' => $params,
+        ];
+    }
+
+    /** Retry connection errors and 5xx only. Retrying a 401/422/429 cannot succeed and may waste paid calls. */
+    private function shouldRetry(\Throwable $e): bool
+    {
+        return $e instanceof \Illuminate\Http\Client\ConnectionException
+            || ($e instanceof \Illuminate\Http\Client\RequestException && $e->response->serverError());
     }
 }

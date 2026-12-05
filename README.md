@@ -120,3 +120,29 @@ Baseline = constant home-win rate from earlier games. Chosen: half-life 180 days
 - **This is not evidence of an edge.** The benchmark that matters is the Pinnacle closing line, and no historical odds are loaded yet (`market_brier` / `mean_clv` columns are empty). The market very likely prices this information already.
 
 Known limitations: regular season only; no goalies, rest or back-to-backs, injuries or xG yet (Phases 3-4); expansion/relocated teams start at league average; the 2008-13 MoneyPuck files are missing about 40 games a season, so those are dropped.
+
+## Historical closing lines (paid Odds API plan)
+
+Needed to benchmark the model against the market (Brier, closing-line value). Free tier has no historical access.
+
+```sh
+cd backend
+# 1. Price the plan from your own games table. Calls nothing.
+php artisan odds:backfill-closing 2023-09-01 2026-06-30 --dry-run --regions=eu --markets=h2h
+# 2. One cheap call: which bookmakers come back? Is Pinnacle there?
+php artisan odds:backfill-closing 2023-09-01 2026-06-30 --regions=eu --markets=h2h --probe
+# 3. Spend, with a hard cap. Resumable: re-run the same command and it only fetches missing slots.
+php artisan odds:backfill-closing 2023-09-01 2026-06-30 --regions=eu --markets=h2h --max-credits=8000
+```
+
+How it works: for each distinct NHL puck-drop time it takes one historical snapshot 5 minutes earlier, keeps only the games starting in that slot, and stores them with `is_closing = true`. A snapshot more than 30 min before puck drop (provider gap) is skipped, not stored. Historical calls cost 10 credits per region per market. Provider errors (e.g. plan lacks history) stop the run and record nothing; only connection errors and 5xx are retried. Historical spend is logged as `odds-historical` and does not count against the live `ODDS_MONTHLY_CREDIT_BUDGET`.
+
+Real cost from this project's schedule (about 760 puck-drop slots per season, 1.7 games per slot):
+
+| Scope | Credits |
+|---|---|
+| 1 season, eu, h2h | about 7,500 |
+| 3 seasons (2023-24 to 2025-26), eu, h2h | 22,900 |
+| 3 seasons, eu, h2h + totals | 45,800 |
+
+Not yet run against the real API (no key here): the response shape follows the provider's documented `{timestamp, data}` format, tested with fakes only. Run `--probe` first.

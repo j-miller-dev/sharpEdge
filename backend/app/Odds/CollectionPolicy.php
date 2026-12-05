@@ -43,7 +43,9 @@ class CollectionPolicy
 
     public function creditsUsedThisMonth(CarbonInterface $now): int
     {
-        return (int) ApiUsageLog::where('captured_at', '>=', $now->copy()->utc()->startOfMonth())
+        // Live collection only: historical backfills have their own explicit --max-credits cap.
+        return (int) ApiUsageLog::where('endpoint', 'odds')
+            ->where('captured_at', '>=', $now->copy()->utc()->startOfMonth())
             ->sum('credits_used');
     }
 }
