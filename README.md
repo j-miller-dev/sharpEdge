@@ -42,3 +42,23 @@ Status: `docker-compose.yml` and `backend/Dockerfile` are written and the compos
 4. Deploy. Migrations run automatically. The `scheduler` service runs `schedule:work`, which drives `odds:collect` and `odds:mark-closing`.
 5. Check: in the `scheduler` or `web` terminal, `php artisan odds:collect --force`, then `php artisan odds:usage`.
 6. Back up the `pgdata` volume (Coolify scheduled backups): your odds history cannot be rebuilt.
+
+## Phase 1: NHL data loaders
+
+Source: the unofficial NHL web API (`api-web.nhle.com/v1`), polite 250 ms delay between calls.
+
+```sh
+php artisan nhl:load-schedule [from] [to]   # teams, games, scores (default: -3 to +10 days)
+php artisan nhl:load-games --limit=50       # box score + play-by-play + shots for finished, unloaded games
+php artisan nhl:backfill 2025               # whole 2025-26 season; resumable, re-run until it reports 0 pending
+php artisan nhl:link-odds                   # attach odds_events to games by team name and start time
+```
+
+The scheduler runs the schedule load every 6 h, game loading every 30 min and odds linking hourly.
+Every load is an idempotent upsert keyed on NHL ids; raw responses are kept in `raw_payloads` so derived rows can be rebuilt.
+
+Tables: `teams`, `players`, `games`, `game_team_stats`, `player_game_stats`, `goalie_game_stats`, `shots` (one row per attempt with x/y, type, outcome, situation code; `xg` is filled by the Python xG model later), `raw_payloads`.
+
+Verified against the live API on Postgres 16: goals in `shots` equal final scores, and goals + saves equal box-score shots on goal, for every loaded game.
+
+Not built yet: MoneyPuck loader (Python), shift charts, the games dashboard.
