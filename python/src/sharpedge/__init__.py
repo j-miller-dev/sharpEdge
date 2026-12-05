@@ -1,0 +1,1 @@
+"""SharpEdge modelling package."""

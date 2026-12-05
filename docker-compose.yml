@@ -45,6 +45,19 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  moneypuck:
+    build: ./python
+    environment:
+      DATABASE_URL: postgresql://sharpedge:${DB_PASSWORD}@db:5432/sharpedge
+    volumes:
+      - mpcache:/cache
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_started   # web runs the migrations; if tables are missing this restarts until they exist
+    restart: unless-stopped
+
   db:
     image: postgres:16
     environment:
@@ -61,3 +74,4 @@ services:
 
 volumes:
   pgdata:
+  mpcache:

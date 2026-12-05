@@ -61,4 +61,31 @@ Tables: `teams`, `players`, `games`, `game_team_stats`, `player_game_stats`, `go
 
 Verified against the live API on Postgres 16: goals in `shots` equal final scores, and goals + saves equal box-score shots on goal, for every loaded game.
 
-Not built yet: MoneyPuck loader (Python), shift charts, the games dashboard.
+Not built yet: shift charts, the games dashboard.
+
+## Phase 1: MoneyPuck loader (Python)
+
+Data: [MoneyPuck.com](https://moneypuck.com/data.htm), free for non-commercial use. **Credit MoneyPuck anywhere this data is shown.**
+Only files listed on their data page are fetched, with a generic User-Agent, conditional requests (`If-Modified-Since`) and a local cache, so a re-run costs almost nothing when nothing changed.
+
+```sh
+cd python && python -m venv .venv && . .venv/bin/activate && pip install -e '.[dev]'
+export DATABASE_URL=postgresql://user:pass@host/sharpedge   # migrated by Laravel first
+sharpedge moneypuck                      # last three seasons
+sharpedge moneypuck --seasons 2025 2026
+sharpedge moneypuck --all                # every season (2007-08 onwards)
+sharpedge moneypuck --every-hours 24     # keep running (used by the compose service)
+DATABASE_URL=... pytest                  # DB tests roll back; skipped without DATABASE_URL
+```
+
+Tables (created by Laravel migrations, written by Python, reloaded per season so loads are idempotent):
+
+- `mp_shots`: every unblocked shot attempt with MoneyPuck's `xg`, location, type, rebound/rush flags, skaters on ice and score before the shot. 2025: 119,271 rows. (MoneyPuck files contain no blocked shots.)
+- `mp_team_games`: one row per team, game and situation (all, 5on5, 5on4, 4on5, other) with xG for/against (raw and score/venue/flurry adjusted), shot attempts, high-danger shots, penalties, faceoffs, hits, takeaways, giveaways.
+- `mp_downloads`: last-modified and row count per source file.
+
+Joining to the NHL tables: `nhl_game_id` equals `games.id` (MoneyPuck's short `game_id` is expanded to `season * 1_000_000 + game_id`). Shots join to our own `shots` on `(game, shooter, game-clock second)`: on a live check 471 of 472 unblocked shots matched, 469 with identical coordinates. It is a match key, not a unique key, since two shots by one player in the same second can collide. MoneyPuck's own `id` column is *not* the NHL event id and is not loaded.
+
+Checks on real data: sum of `xg` / goals = 1.015 (2025) and 1.010 (2026); 1,394 games in 2025 including playoffs; 459 games so far in 2026.
+
+Not loaded yet: season summary files for skaters, goalies and lines (needed for props and goalie models), and the historical shot files before 2025.
