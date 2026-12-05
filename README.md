@@ -88,4 +88,6 @@ Joining to the NHL tables: `nhl_game_id` equals `games.id` (MoneyPuck's short `g
 
 Checks on real data: sum of `xg` / goals = 1.015 (2025) and 1.010 (2026); 1,394 games in 2025 including playoffs; 459 games so far in 2026.
 
-Not loaded yet: season summary files for skaters, goalies and lines (needed for props and goalie models), and the historical shot files before 2025.
+- `mp_skater_seasons` / `mp_goalie_seasons`: regular-season player summaries by situation (individual xG, goals, assists, shots, on-ice xG/goals for and against; goalie xG against, goals against and danger splits). Goals saved above expected = `xg_against - goals_against`. Goalie goals against exclude empty-net goals (2025: 7,575 vs 8,086 team goals), skater goals match team goals to within 2.
+
+Not loaded yet: line files, playoff player files, and seasons before 2025 unless you run `--all`.

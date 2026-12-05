@@ -10,3 +10,10 @@ FIRST_TEAM_SEASON = 2008  # all_teams.csv starts with 2008-09
 
 def shots_url(season: int) -> str:
     return SHOTS_URL.format(season=season)
+
+PLAYER_URL = "https://moneypuck.com/moneypuck/playerData/seasonSummary/{season}/regular/{kind}.csv"
+
+
+def player_url(season: int, kind: str) -> str:
+    """kind is 'skaters' or 'goalies'."""
+    return PLAYER_URL.format(season=season, kind=kind)

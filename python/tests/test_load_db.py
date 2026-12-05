@@ -49,3 +49,12 @@ def test_team_games_load_and_download_record(conn):
     assert load.replace_seasons(conn, "mp_team_games", df) == df.height
     load._record(conn, "test://x", Fetched(FIX, True, "stamp", None, 10), df.height)
     assert load._previous(conn, "test://x") == ("stamp", None)
+
+
+def test_player_tables_load_and_replace(conn):
+    for kind, table, frame in (("skaters", "mp_skater_seasons", transform.skaters_frame),
+                               ("goalies", "mp_goalie_seasons", transform.goalies_frame)):
+        df = frame(transform.read_csv(FIX / f"{kind}_sample.csv")).with_columns(pl.lit(1999).alias("season"))
+        assert load.replace_seasons(conn, table, df) == df.height
+        load.replace_seasons(conn, table, df)  # idempotent
+        assert conn.execute(f"SELECT count(*) FROM {table} WHERE season = 1999").fetchone()[0] == df.height

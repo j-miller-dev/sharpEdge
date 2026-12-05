@@ -45,3 +45,20 @@ def test_team_games_frame_one_row_per_team_game_situation():
     x, y = a.row(0, named=True), a.row(1, named=True)
     assert x["goals_for"] == y["goals_against"] and x["xg_for"] == y["xg_against"]
     assert x["is_home"] != y["is_home"]
+
+
+def test_skaters_frame_columns_and_types():
+    raw = transform.read_csv(FIX / "skaters_sample.csv")
+    df = transform.skaters_frame(raw)
+    assert df.columns == list(transform.SKATER_COLUMNS.values())
+    assert df.height == raw.height
+    assert df["player_id"].dtype == pl.Int64 and df["goals"].dtype == pl.Float64
+    assert df.select(pl.struct("player_id", "season", "team", "situation").n_unique()).item() == df.height
+    assert df.drop_nulls(subset=[c for c in df.columns if c not in ("game_score", "ixg")]).height == df.height
+
+
+def test_goalies_frame_gives_gsax_inputs():
+    df = transform.goalies_frame(transform.read_csv(FIX / "goalies_sample.csv"))
+    assert df.columns == list(transform.GOALIE_COLUMNS.values())
+    a = df.filter(pl.col("situation") == "all")
+    assert (a["xg_against"] > 0).all() and (a["shots_on_goal_against"] >= a["goals_against"]).all()

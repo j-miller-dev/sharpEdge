@@ -25,6 +25,10 @@ def run_moneypuck(args: argparse.Namespace) -> None:
     with psycopg.connect(args.database_url) as conn:
         shots = load.load_shots(conn, seasons, cache, args.force)
         teams = load.load_team_games(conn, [s for s in seasons if s >= sources.FIRST_TEAM_SEASON], cache, args.force)
+        skaters = load.load_players(conn, "skaters", seasons, cache, args.force)
+        goalies = load.load_players(conn, "goalies", seasons, cache, args.force)
+    print(f"mp_skater_seasons loaded: {skaters or 'nothing changed'}")
+    print(f"mp_goalie_seasons loaded: {goalies or 'nothing changed'}")
     print(f"mp_shots loaded: {shots or 'nothing changed'}")
     print(f"mp_team_games loaded: {teams or 'nothing changed'}")
 
@@ -32,7 +36,7 @@ def run_moneypuck(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="sharpedge")
     sub = p.add_subparsers(dest="cmd", required=True)
-    mp = sub.add_parser("moneypuck", help="Load MoneyPuck shots (with xG) and team game-by-game data")
+    mp = sub.add_parser("moneypuck", help="Load MoneyPuck shots (with xG), team game-by-game and player season data")
     mp.add_argument("--seasons", type=int, nargs="*", help="Season start years, e.g. 2025 2026 (default: last three)")
     mp.add_argument("--all", action="store_true", help="Every season MoneyPuck publishes")
     mp.add_argument("--force", action="store_true", help="Ignore cache and conditional headers")

@@ -69,3 +69,44 @@ def team_games_frame(raw: pl.DataFrame) -> pl.DataFrame:
         *[pl.col(c).cast(pl.Float64).fill_null(0).round(0).cast(pl.Int64) for c in TEAM_INTS],
     ])
     return df.select(TEAM_ORDER)
+
+
+SKATER_COLUMNS = {
+    "playerId": "player_id", "season": "season", "team": "team", "situation": "situation", "name": "name",
+    "position": "position", "games_played": "games_played", "icetime": "ice_time", "shifts": "shifts",
+    "gameScore": "game_score", "I_F_xGoals": "ixg", "I_F_goals": "goals", "I_F_primaryAssists": "primary_assists",
+    "I_F_secondaryAssists": "secondary_assists", "I_F_points": "points", "I_F_shotsOnGoal": "shots_on_goal",
+    "I_F_shotAttempts": "shot_attempts", "I_F_hits": "hits", "I_F_takeaways": "takeaways",
+    "I_F_giveaways": "giveaways", "penalties": "penalties", "I_F_highDangerShots": "high_danger_shots",
+    "I_F_highDangerxGoals": "high_danger_xg", "OnIce_F_xGoals": "on_ice_xg_for", "OnIce_A_xGoals": "on_ice_xg_against",
+    "OnIce_F_goals": "on_ice_goals_for", "OnIce_A_goals": "on_ice_goals_against",
+    "OnIce_F_shotAttempts": "on_ice_shot_attempts_for", "OnIce_A_shotAttempts": "on_ice_shot_attempts_against",
+}
+GOALIE_COLUMNS = {
+    "playerId": "player_id", "season": "season", "team": "team", "situation": "situation", "name": "name",
+    "games_played": "games_played", "icetime": "ice_time", "xGoals": "xg_against", "goals": "goals_against",
+    "ongoal": "shots_on_goal_against", "lowDangerShots": "low_danger_shots", "mediumDangerShots": "medium_danger_shots",
+    "highDangerShots": "high_danger_shots", "lowDangerxGoals": "low_danger_xg", "mediumDangerxGoals": "medium_danger_xg",
+    "highDangerxGoals": "high_danger_xg", "lowDangerGoals": "low_danger_goals",
+    "mediumDangerGoals": "medium_danger_goals", "highDangerGoals": "high_danger_goals",
+}
+_TEXT = {"team", "situation", "name", "position"}
+
+
+def _player_frame(raw: pl.DataFrame, mapping: dict[str, str]) -> pl.DataFrame:
+    df = raw.select(list(mapping)).rename(mapping)
+    ints = ["player_id", "season", "games_played", *(["shifts"] if "shifts" in df.columns else [])]
+    df = df.with_columns([pl.col(c).cast(pl.Float64).round(0).cast(pl.Int64) for c in ints])
+    floats = [c for c in df.columns if c not in _TEXT and c not in ints]
+    # Counting stats are never null; only nullable derived columns keep nulls.
+    nullable = {"game_score", "ixg"}
+    return df.with_columns([pl.col(c).cast(pl.Float64).fill_null(0) if c not in nullable else pl.col(c).cast(pl.Float64)
+                            for c in floats])
+
+
+def skaters_frame(raw: pl.DataFrame) -> pl.DataFrame:
+    return _player_frame(raw, SKATER_COLUMNS)
+
+
+def goalies_frame(raw: pl.DataFrame) -> pl.DataFrame:
+    return _player_frame(raw, GOALIE_COLUMNS)

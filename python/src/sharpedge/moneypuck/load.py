@@ -72,3 +72,22 @@ def load_team_games(conn: psycopg.Connection, seasons: list[int], cache_dir: Pat
         replace_seasons(conn, "mp_team_games", df)
         _record(conn, url, f, df.height)
     return {s: n for s, n in df.group_by("season").len().iter_rows()}
+
+
+def load_players(conn: psycopg.Connection, kind: str, seasons: list[int], cache_dir: Path,
+                 force: bool = False) -> dict[int, int]:
+    """kind: 'skaters' or 'goalies'. Same skip-if-unchanged behaviour as load_shots."""
+    table, frame = {"skaters": ("mp_skater_seasons", transform.skaters_frame),
+                    "goalies": ("mp_goalie_seasons", transform.goalies_frame)}[kind]
+    out: dict[int, int] = {}
+    for season in seasons:
+        url = sources.player_url(season, kind)
+        lm, etag = _previous(conn, url)
+        f = fetch(url, cache_dir, lm, etag, force)
+        if not f.changed:
+            continue
+        df = frame(transform.read_csv(f.path))
+        with conn.transaction():
+            out[season] = replace_seasons(conn, table, df)
+            _record(conn, url, f, out[season])
+    return out
