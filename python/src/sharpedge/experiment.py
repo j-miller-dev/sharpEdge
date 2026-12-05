@@ -20,7 +20,7 @@ from .backtest import Result, walk_forward
 from .models.poisson import Params
 
 SPLITS = {"tune": (2022, 2023), "validate": (2024, 2024), "holdout": (2025, 2025), "live": (2026, 2026)}
-GRID = {"half_life_days": [180.0, 365.0, 730.0, 1460.0, None], "ridge": [5.0, 20.0, 60.0]}
+GRID = {"half_life_days": [60.0, 90.0, 120.0, 180.0, 365.0, 730.0, 1460.0, None], "ridge": [5.0, 20.0, 60.0]}
 
 
 def window(split: str) -> tuple[dt.date, dt.date]:

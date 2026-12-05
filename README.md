@@ -91,3 +91,32 @@ Checks on real data: sum of `xg` / goals = 1.015 (2025) and 1.010 (2026); 1,394 
 - `mp_skater_seasons` / `mp_goalie_seasons`: regular-season player summaries by situation (individual xG, goals, assists, shots, on-ice xG/goals for and against; goalie xG against, goals against and danger splits). Goals saved above expected = `xg_against - goals_against`. Goalie goals against exclude empty-net goals (2025: 7,575 vs 8,086 team goals), skater goals match team goals to within 2.
 
 Not loaded yet: line files, playoff player files, and seasons before 2025 unless you run `--all`.
+
+## Phase 2: Poisson baseline and time-split backtest
+
+```sh
+cd python && sharpedge backtest --save     # tune on 2022-23, validate 2024-25, live 2026-27; writes model_versions + evaluations
+sharpedge backtest --final                 # the 2025-26 holdout. Run ONCE, when the model under test is final.
+```
+
+Model (`sharpedge/models/poisson.py`): per-team attack and defence strengths plus home ice, fitted by weighted Poisson regression on regulation goals (ridge-shrunk, exponential recency weighting). Regulation score tied goes to extra time; the extra-time winner is a coin with the home side's historical share. Regulation goals are recovered from MoneyPuck goals and ice time (> 3600 s means extra time was played).
+
+Backtest (`sharpedge/backtest.py`): walk-forward. Refit every 7 days on games from **strictly earlier dates**; regular season only; target is home win including OT/SO. Splits are by time: tune 2022-23, validate 2024-25, holdout 2025-26 (untouched), live 2026-27.
+
+| Split | Games | Brier | Baseline Brier | Log loss | Baseline log loss | Brier skill |
+|---|---|---|---|---|---|---|
+| tune 2022-23 (best of 24 configs) | 2,624 | 0.2344 | 0.2491 | 0.6610 | 0.6913 | +5.9% (in-sample for the search) |
+| validate 2024-25 | 1,312 | 0.2374 | 0.2465 | 0.6674 | 0.6860 | +3.7% |
+| live 2026-27 (so far) | 459 | 0.2391 | 0.2506 | 0.6707 | 0.6944 | +4.6% |
+
+Baseline = constant home-win rate from earlier games. Chosen: half-life 180 days, ridge 20 (an interior optimum: 120 and 365 days are both worse). Reliability bins are stored in `evaluations.calibration` and track the diagonal.
+
+**Read this before believing the numbers.** The skill is surprisingly large for NHL, so it was attacked before being reported:
+
+- A test shows changing any result inside the test window cannot change earlier predictions.
+- Null test: with the real schedule and dates but coin-flip outcomes, the model scores *worse* than baseline (+0.001 to +0.003 Brier, three seeds), so the pipeline manufactures no skill.
+- The result is unchanged using official NHL scores only (Brier 0.2375), and win/loss alone gives 0.2395, so it does not depend on MoneyPuck.
+- Honest caveats: the half-life grid was first run at 5 values with the optimum on its edge; it was widened to 8 *after one look at validation* (validation was 0.2374 both times, and the optimum moved inside the grid on the tune split alone). The tune score is optimistic by construction. Splits are 1-2 seasons, so expect noise of roughly +/-0.003 Brier.
+- **This is not evidence of an edge.** The benchmark that matters is the Pinnacle closing line, and no historical odds are loaded yet (`market_brier` / `mean_clv` columns are empty). The market very likely prices this information already.
+
+Known limitations: regular season only; no goalies, rest or back-to-backs, injuries or xG yet (Phases 3-4); expansion/relocated teams start at league average; the 2008-13 MoneyPuck files are missing about 40 games a season, so those are dropped.

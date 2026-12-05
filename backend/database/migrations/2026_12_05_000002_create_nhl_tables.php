@@ -11,7 +11,7 @@ return new class extends Migration
         // NHL ids are used as primary keys so loads are idempotent.
         Schema::create('teams', function (Blueprint $t) {
             $t->unsignedInteger('id')->primary();
-            $t->string('abbrev', 5)->unique();
+            $t->string('abbrev', 5)->index(); // not unique: franchises reuse abbreviations (UTA, WPG)
             $t->string('place_name');
             $t->string('common_name');
             $t->string('name');

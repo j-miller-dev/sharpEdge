@@ -56,6 +56,25 @@ class NhlLoaderTest extends TestCase
         $this->assertNull($game->loaded_at);
     }
 
+    public function test_two_franchises_can_share_an_abbreviation(): void
+    {
+        // Utah Hockey Club (2024-25) and Utah Mammoth (2025-) are different NHL team ids with the same abbrev.
+        $week = $this->fixture('schedule');
+        $week['gameWeek'][0]['games'] = [$week['gameWeek'][0]['games'][0]];
+        $other = $week;
+        $other['gameWeek'][0]['games'][0]['id'] = 2026029999;
+        $other['gameWeek'][0]['games'][0]['homeTeam']['id'] = 9999; // same abbrev (TOR), different franchise id
+
+        foreach ([$week, $other] as $payload) {
+            app()->forgetInstance(\Illuminate\Http\Client\Factory::class);
+            Http::clearResolvedInstance(\Illuminate\Http\Client\Factory::class);
+            Http::fake(['*/schedule/*' => Http::response($payload)]);
+            $this->loader()->loadSchedule(Carbon::parse('2026-12-03'), Carbon::parse('2026-12-03'));
+        }
+
+        $this->assertSame(2, DB::table('teams')->where('abbrev', 'TOR')->count());
+    }
+
     public function test_game_load_writes_stats_goalies_and_shots(): void
     {
         $this->fakeNhl();
