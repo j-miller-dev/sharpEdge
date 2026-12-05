@@ -7,7 +7,7 @@ name = "sharpedge"
 version = "0.1.0"
 description = "SharpEdge modelling package: data loaders now, models in later phases"
 requires-python = ">=3.11"
-dependencies = ["polars>=1.0", "psycopg[binary]>=3.1", "requests>=2.31"]
+dependencies = ["polars>=1.0", "psycopg[binary]>=3.1", "requests>=2.31", "numpy>=1.26", "scipy>=1.11"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
