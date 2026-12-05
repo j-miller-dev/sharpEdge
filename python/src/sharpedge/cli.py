@@ -70,6 +70,25 @@ def run_backtest(args: argparse.Namespace) -> None:
                     experiment.save(conn, "poisson-baseline", best, split, r, games["date"].max())
 
 
+def run_props(args: argparse.Namespace) -> None:
+    import numpy as np
+
+    from . import props
+
+    with psycopg.connect(args.database_url) as conn:
+        r = props.season_rate(conn, args.player, args.season, args.stat)
+    spec = props.PropSpec(rate_per60=r["rate_per60"], toi_mean=r["toi_mean"], toi_sd=args.toi_sd, dispersion=args.dispersion)
+    x = props.simulate(spec, args.n, args.seed, game_sd=args.game_sd)
+    lines = args.lines or [round(r["rate_per60"] * r["toi_mean"] / 60 - 0.5) + 0.5 + d for d in (-1, 0, 1)]
+    s = props.summary(x, [max(0.5, l) for l in lines])
+    print(f"{r['name']} {args.season}: {r['events']:.0f} {args.stat} in {r['games']} games -> {r['rate_per60']:.2f} per 60, {r['toi_mean']:.1f} min/game")
+    print(f"Simulated {args.n:,} games (seed {args.seed}, toi_sd={args.toi_sd}, dispersion={args.dispersion}, game_sd={args.game_sd}): "
+          f"mean {s['mean']:.3f}, sd {s['sd']:.3f}, median {s['quantiles'][0.5]:.0f}")
+    for line, v in s["lines"].items():
+        print(f"  {args.stat} over {line}: {100 * v['over']:5.1f}%  under: {100 * v['under']:5.1f}%  (+/- {100 * 1.96 * v['se']:.2f}% MC error)")
+    print("NOTE: toi_sd, dispersion and game_sd are NOT calibrated yet; the probabilities are illustrative until fitted to game logs.")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="sharpedge")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -85,10 +104,23 @@ def main(argv: list[str] | None = None) -> None:
     bt.add_argument("--final", action="store_true", help="Evaluate the untouched holdout season. Do this once.")
     bt.add_argument("--save", action="store_true", help="Write model_versions / evaluations rows")
     bt.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
+    pr = sub.add_parser("props", help="Simulate a player prop (shots, goals, assists, points) from a season rate")
+    pr.add_argument("player", help="NHL player id or a name fragment")
+    pr.add_argument("--season", type=int, default=current_season())
+    pr.add_argument("--stat", choices=["shots", "goals", "assists", "points"], default="shots")
+    pr.add_argument("--lines", type=float, nargs="*")
+    pr.add_argument("--n", type=int, default=1_000_000)
+    pr.add_argument("--seed", type=int, default=1)
+    pr.add_argument("--toi-sd", type=float, default=2.0)
+    pr.add_argument("--dispersion", type=float, default=float("inf"))
+    pr.add_argument("--game-sd", type=float, default=0.0)
+    pr.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     args = p.parse_args(argv)
     if not args.database_url:
         p.error("set DATABASE_URL or pass --database-url")
 
+    if args.cmd == "props":
+        return run_props(args)
     if args.cmd == "backtest":
         return run_backtest(args)
 

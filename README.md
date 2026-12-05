@@ -146,3 +146,25 @@ Real cost from this project's schedule (about 760 puck-drop slots per season, 1.
 | 3 seasons, eu, h2h + totals | 45,800 |
 
 Not yet run against the real API (no key here): the response shape follows the provider's documented `{timestamp, data}` format, tested with fakes only. Run `--probe` first.
+
+## Player prop simulation engine (Rust + PyO3)
+
+`sim/` is a Rust crate (PyO3 + rayon, built with maturin) exposing `sharpedge_sim`; `python/src/sharpedge/props.py` wraps it.
+
+```sh
+cd python && . .venv/bin/activate
+pip install maturin && (cd ../sim && maturin develop --release)     # build once; needs a Rust toolchain
+sharpedge props MacKinnon --season 2025 --stat shots --lines 3.5 4.5 5.5 --dispersion 8 --game-sd 0.12
+python benchmarks/bench_sim.py
+(cd ../sim && cargo test)            # Rust unit tests;  pytest runs the Python cross-checks
+```
+
+Model, per player per game (counts: shots on goal, goals, assists, points): minutes played ~ truncated Normal; a Gamma(k) player-game skill factor; mean-one lognormal factors shared by the whole game (pace) and by each team (power plays, score effects); then `Poisson(rate/60 x minutes x factors)`. With the shared factors off and fixed minutes it is exactly a Negative Binomial (Poisson if k = inf).
+
+- **Seeded and reproducible:** output is split into fixed blocks with their own ChaCha streams, so the same seed gives the same array for any thread count (tested).
+- **Correlated same-game props:** `simulate_game` simulates many players together; shots, points and opponents' shots then co-move through the shared factors. Correlations match the closed-form values to within 0.01 (tested). This is what same-game combinations need and independent per-player simulation can't give.
+- **Validated:** exact Poisson and Negative Binomial tail probabilities (scipy) within 4.5 Monte Carlo standard errors at 2M sims; the Rust engine agrees with an independent numpy implementation; invalid inputs raise `ValueError`. Every summary reports its Monte Carlo error.
+
+Measured speed (4 cores, 1 player with all features on): numpy 84 ms vs Rust 62 ms on one thread (**1.3x**) and 19 ms on four threads (**4.4x**) for 1M sims; 10M sims 872 ms vs 184 ms (4.7x). A whole game (36 players, 1M sims, correlated) takes 0.53 s versus 2.99 s for independent numpy loops (5.6x). So the honest summary is: numpy was already fast per thread; the win is multi-threading, determinism, and correlated multi-player games.
+
+**Not calibrated yet.** `toi_sd`, `dispersion` and `game_sd` are placeholders, and the rate comes from a plain season average. The probabilities printed by `sharpedge props` are illustrative until these are fitted to per-game logs (needs the NHL game-detail backfill, `nhl:backfill`) and the rate is made opponent-, goalie- and lineup-aware (Phase 4b). Same for the Docker image: the Rust module is not in `python/Dockerfile` yet.
