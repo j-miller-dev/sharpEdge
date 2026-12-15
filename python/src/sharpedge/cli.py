@@ -70,23 +70,88 @@ def run_backtest(args: argparse.Namespace) -> None:
                     experiment.save(conn, "poisson-baseline", best, split, r, games["date"].max())
 
 
+def latest_calibration(conn, stat: str):
+    row = conn.execute("SELECT params, trained_through FROM prop_calibrations WHERE stat = %s ORDER BY id DESC LIMIT 1", (stat,)).fetchone()
+    return (row[0], row[1]) if row else (None, None)
+
+
 def run_props(args: argparse.Namespace) -> None:
-    import numpy as np
+    import math
 
     from . import props
 
     with psycopg.connect(args.database_url) as conn:
         r = props.season_rate(conn, args.player, args.season, args.stat)
-    spec = props.PropSpec(rate_per60=r["rate_per60"], toi_mean=r["toi_mean"], toi_sd=args.toi_sd, dispersion=args.dispersion)
-    x = props.simulate(spec, args.n, args.seed, game_sd=args.game_sd)
+        cal, through = latest_calibration(conn, args.stat)
+
+    explicit = [args.toi_sd, args.dispersion, args.game_sd]
+    if cal and all(v is None for v in explicit):
+        toi_sd = cal["toi_cv"] * r["toi_mean"]
+        disp = cal["dispersion"] if cal["dispersion"] is not None else math.inf
+        game_sd = math.sqrt(cal["game_sd"] ** 2 + cal["team_sd"] ** 2)  # one player sees both shared factors as one
+        source = f"calibrated on logs through {through}"
+    else:
+        toi_sd = args.toi_sd if args.toi_sd is not None else 2.0
+        disp = args.dispersion if args.dispersion is not None else math.inf
+        game_sd = args.game_sd if args.game_sd is not None else 0.0
+        source = "MANUAL parameters" if any(v is not None for v in explicit) else "UNCALIBRATED placeholders (run `sharpedge props-calibrate --save`)"
+    spec = props.PropSpec(rate_per60=r["rate_per60"], toi_mean=r["toi_mean"], toi_sd=toi_sd, dispersion=disp)
+    x = props.simulate(spec, args.n, args.seed, game_sd=game_sd)
     lines = args.lines or [round(r["rate_per60"] * r["toi_mean"] / 60 - 0.5) + 0.5 + d for d in (-1, 0, 1)]
     s = props.summary(x, [max(0.5, l) for l in lines])
     print(f"{r['name']} {args.season}: {r['events']:.0f} {args.stat} in {r['games']} games -> {r['rate_per60']:.2f} per 60, {r['toi_mean']:.1f} min/game")
-    print(f"Simulated {args.n:,} games (seed {args.seed}, toi_sd={args.toi_sd}, dispersion={args.dispersion}, game_sd={args.game_sd}): "
+    print(f"Simulated {args.n:,} games (seed {args.seed}; toi_sd={toi_sd:.2f} min, dispersion={disp:.1f}, game_sd={game_sd:.3f}; {source}): "
           f"mean {s['mean']:.3f}, sd {s['sd']:.3f}, median {s['quantiles'][0.5]:.0f}")
     for line, v in s["lines"].items():
         print(f"  {args.stat} over {line}: {100 * v['over']:5.1f}%  under: {100 * v['under']:5.1f}%  (+/- {100 * 1.96 * v['se']:.2f}% MC error)")
-    print("NOTE: toi_sd, dispersion and game_sd are NOT calibrated yet; the probabilities are illustrative until fitted to game logs.")
+    print("NOTE: uses the player's plain season average rate; opponent, goalie and lineup adjustments are not in yet.")
+
+
+def run_props_calibrate(args: argparse.Namespace) -> None:
+    import datetime as dt
+    import json
+
+    import numpy as np
+
+    from . import props_calibrate as pc
+
+    start, through = dt.date.fromisoformat(args.train_from), dt.date.fromisoformat(args.train_through)
+    stats = list(pc.STAT_SQL) if args.stat == "all" else [args.stat]
+    with psycopg.connect(args.database_url) as conn:
+        logs = pc.load_logs(conn)
+        print(f"{logs.height:,} player-games, {logs['game_id'].n_unique():,} games, {logs['date'].min()} to {logs['date'].max()}")
+        for stat in stats:
+            df = pc.expected_counts(logs, stat, args.half_life_games, args.prior_minutes).drop_nulls("lam")
+            df = df.filter(df["lam"] > 0.02)
+            train = df.filter((df["date"] >= start) & (df["date"] <= through))
+            test = df.filter(df["date"] > through)
+            col = pc.STAT_SQL[stat]
+            est, ci = pc.moment_estimates(train["game_id"], train["team_id"], train["is_home"], train["lam"], train[col], train["toi"],
+                                          train["toi_hat"], bootstrap=args.bootstrap)
+            print(f"\n=== {stat}: fitted on {train.height:,} player-games ({start}..{through}), tested on {test.height:,} later ones ===")
+            print(f"  excess CV^2 (c) {est.c:.4f} {ci['c']} | teammate cov {est.s_team:.4f} {ci['s_team']} | opponent cov {est.s_opp:.4f} {ci['s_opp']}")
+            print(f"  -> toi_cv {est.toi_cv:.3f} | dispersion k {est.dispersion:.2f} {ci['dispersion']} | game_sd {est.game_sd:.3f} {ci['game_sd']} | team_sd {est.team_sd:.3f} {ci['team_sd']}")
+            for n_ in est.notes:
+                print(f"  note: {n_}")
+            if test.height == 0:
+                print("  no test data after the training window")
+                continue
+            ev = pc.evaluate(test[col], test["lam"], test["toi_hat"], est.as_params(), stat)
+            print(f"  out of sample: actual/predicted mean {ev['mean_ratio']:.3f} | mean log score per player-game: " +
+                  ", ".join(f"{m} {v['mean_logscore']:.4f}" for m, v in ev["models"].items()))
+            print("  over/under lines (Brier; lower is better):")
+            for line, row in ev["lines"].items():
+                print(f"    over {line}: base rate {row['observed_rate']:.3f} | " +
+                      " | ".join(f"{m} {row[m]['brier']:.5f} (mean p {row[m]['mean_p']:.3f})" for m in ("calibrated", "placeholder", "poisson")))
+            if args.save:
+                params = {**est.as_params(), "dispersion": None if not np.isfinite(est.dispersion) else est.dispersion,
+                          "intervals": {k: list(v) for k, v in ci.items()}}
+                conn.execute(
+                    "INSERT INTO prop_calibrations (stat, params, estimator, trained_from, trained_through, n_rows, evaluation) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (stat, json.dumps(params), json.dumps({"half_life_games": args.half_life_games, "prior_minutes": args.prior_minutes, "min_games": 10}),
+                     start, through, train.height, json.dumps(ev)))
+                conn.commit()
+                print("  saved.")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -111,16 +176,27 @@ def main(argv: list[str] | None = None) -> None:
     pr.add_argument("--lines", type=float, nargs="*")
     pr.add_argument("--n", type=int, default=1_000_000)
     pr.add_argument("--seed", type=int, default=1)
-    pr.add_argument("--toi-sd", type=float, default=2.0)
-    pr.add_argument("--dispersion", type=float, default=float("inf"))
-    pr.add_argument("--game-sd", type=float, default=0.0)
+    pr.add_argument("--toi-sd", type=float, help="minutes; default: latest calibration")
+    pr.add_argument("--dispersion", type=float, help="Gamma shape k (inf = Poisson); default: latest calibration")
+    pr.add_argument("--game-sd", type=float, help="log-sd of the shared pace factor; default: latest calibration")
     pr.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
+    pc_ = sub.add_parser("props-calibrate", help="Fit the prop simulator's variance parameters to per-game logs; evaluate out of sample")
+    pc_.add_argument("--stat", choices=["shots", "goals", "assists", "points", "all"], default="shots")
+    pc_.add_argument("--train-from", default="2024-09-01")
+    pc_.add_argument("--train-through", default="2025-06-30", help="later games are the out-of-sample test")
+    pc_.add_argument("--half-life-games", type=float, default=25.0)
+    pc_.add_argument("--prior-minutes", type=float, default=300.0)
+    pc_.add_argument("--bootstrap", type=int, default=200)
+    pc_.add_argument("--save", action="store_true")
+    pc_.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     args = p.parse_args(argv)
     if not args.database_url:
         p.error("set DATABASE_URL or pass --database-url")
 
     if args.cmd == "props":
         return run_props(args)
+    if args.cmd == "props-calibrate":
+        return run_props_calibrate(args)
     if args.cmd == "backtest":
         return run_backtest(args)
 

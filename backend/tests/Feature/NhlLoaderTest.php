@@ -145,6 +145,18 @@ class NhlLoaderTest extends TestCase
         $this->assertSame([], $this->loader()->pendingGameIds());
     }
 
+    public function test_pending_games_can_be_limited_to_a_date_range(): void
+    {
+        $this->fakeNhl();
+        $this->loader()->loadSchedule(Carbon::parse('2026-12-03'), Carbon::parse('2026-12-03'));
+        DB::table('games')->where('id', self::GAME)->update(['starts_at' => '2026-12-01 00:00:00']);
+        DB::table('games')->where('id', '!=', self::GAME)->update(['starts_at' => '2026-11-01 00:00:00']);
+
+        $this->assertSame([self::GAME], $this->loader()->pendingGameIds(50, Carbon::parse('2026-11-20')));
+        $this->assertSame([], $this->loader()->pendingGameIds(50, Carbon::parse('2026-12-02')));
+        $this->assertNotContains(self::GAME, $this->loader()->pendingGameIds(50, null, Carbon::parse('2026-11-30')));
+    }
+
     public function test_odds_events_link_to_games_by_team_name_and_time(): void
     {
         $this->fakeNhl();

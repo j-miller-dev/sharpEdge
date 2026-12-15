@@ -79,10 +79,12 @@ class NhlLoader
         return true;
     }
 
-    /** Games that should be finished but have no detail yet. */
-    public function pendingGameIds(int $limit = 50): array
+    /** Games that should be finished but have no detail yet, oldest first, optionally within [from, to]. */
+    public function pendingGameIds(int $limit = 50, ?Carbon $from = null, ?Carbon $to = null): array
     {
         return DB::table('games')->whereNull('loaded_at')->where('starts_at', '<', now()->subHours(2))
+            ->when($from, fn ($q) => $q->where('starts_at', '>=', $from->copy()->startOfDay()))
+            ->when($to, fn ($q) => $q->where('starts_at', '<=', $to->copy()->endOfDay()))
             ->orderBy('starts_at')->limit($limit)->pluck('id')->all();
     }
 
