@@ -168,3 +168,23 @@ Model, per player per game (counts: shots on goal, goals, assists, points): minu
 Measured speed (4 cores, 1 player with all features on): numpy 84 ms vs Rust 62 ms on one thread (**1.3x**) and 19 ms on four threads (**4.4x**) for 1M sims; 10M sims 872 ms vs 184 ms (4.7x). A whole game (36 players, 1M sims, correlated) takes 0.53 s versus 2.99 s for independent numpy loops (5.6x). So the honest summary is: numpy was already fast per thread; the win is multi-threading, determinism, and correlated multi-player games.
 
 **Not calibrated yet.** `toi_sd`, `dispersion` and `game_sd` are placeholders, and the rate comes from a plain season average. The probabilities printed by `sharpedge props` are illustrative until these are fitted to per-game logs (needs the NHL game-detail backfill, `nhl:backfill`) and the rate is made opponent-, goalie- and lineup-aware (Phase 4b). Same for the Docker image: the Rust module is not in `python/Dockerfile` yet.
+
+## Prop simulator calibration (variance parameters)
+
+`sharpedge props-calibrate --stat all --bootstrap 200 --save` fits `toi_cv`, `dispersion`, `game_sd`, `team_sd`
+by method of moments on 2024-09-01..2025-06-30 regular-season game logs (~39k player-games per stat) and scores
+the result on later games (~64k player-games) against the old placeholders and plain Poisson. Fitted values are
+stored in `prop_calibrations` and used by `sharpedge props` by default.
+
+| stat | k (shape) | game_sd | team_sd | out-of-sample log score: calibrated / placeholder / Poisson |
+|---|---|---|---|---|
+| shots | 34 (25-52) | 0 | 0.105 | -1.5441 / -1.5462 / -1.5472 |
+| goals | inf | 0 | 0 | identical (-0.4592) |
+| assists | inf | 0 | 0.395 | -0.6537 / -0.6531 / -0.6531 |
+| points | inf | 0 | 0.449 | -0.8523 / -0.8497 / -0.8498 |
+
+Findings and caveats:
+- Shots are mildly over-dispersed; the calibrated engine beats Poisson on log score (a small gain). Goals, assists and points are Poisson-like per player.
+- Opponent covariance is negative for every stat (score effects), so `game_sd` is clamped to 0; the engine cannot represent negative cross-team correlation.
+- Assists and points show strong teammate covariance (team_sd 0.4-0.45), which matters for same-game/joint outcomes, but the marginal engine is slightly *worse* than Poisson there: the fit asks for env variance the marginal excess CV does not support (c < 0). Treat marginals for these stats as Poisson; use team_sd only for joint questions.
+- Calibration is only valid with the walk-forward EWMA rate estimator used to fit it. No market odds are involved, so none of this shows a betting edge.
