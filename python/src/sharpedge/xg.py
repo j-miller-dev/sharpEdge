@@ -179,3 +179,74 @@ def compare_moneypuck(conn, df: pl.DataFrame, p: np.ndarray, mp_seasons: list[in
     return {"matched": j.height, "ours_total": int(mine.height), "mp_total": int(mp.height),
             "ours": score(y, j["p"].to_numpy()), "moneypuck": score(y, j["mp_xg"].to_numpy()),
             "corr": float(np.corrcoef(j["p"].to_numpy(), j["mp_xg"].to_numpy())[0, 1])}
+
+
+# ---- shooter and goalie quality (walk-forward, empirical-Bayes shrunk) ----
+
+IDENTITY_FEATURES = ["shooter_ratio", "shooter_log_n", "goalie_ratio", "goalie_log_n"]
+
+
+def identity_features(df: pl.DataFrame, base_p: np.ndarray, m_shooter: float = 20.0, m_goalie: float = 40.0) -> pl.DataFrame:
+    """Add shooter finishing and goalie stopping ratios using only shots on strictly earlier dates.
+
+    shooter_ratio = (goals + m) / (expected goals + m) over the shooter's earlier attempts (>1 = finishes above model).
+    goalie_ratio  = (goals against + m) / (expected goals against + m) over earlier shots on goal (>1 = stops fewer than expected).
+    `base_p` is an identity-free xG for every row, so the ratios measure what shot quality does not explain.
+    Both pull toward 1 with weight m (in expected-goal units) so thin histories carry little signal."""
+    date_i = df["date"].to_numpy().astype("datetime64[D]").astype(int)
+    shooter = df["shooter_id"].fill_null(-1).to_numpy()
+    goalie = df["goalie_id"].fill_null(-1).to_numpy()
+    goal = df["goal"].to_numpy().astype(float)
+    on_goal = np.isin(df["outcome"].to_numpy(), ["goal", "save"])
+    empty = df["empty_net"].to_numpy() == 1
+    n = len(df)
+    sr, sn, gr, gn = np.ones(n), np.zeros(n), np.ones(n), np.zeros(n)
+    S: dict = {}   # shooter -> [goals, xg, n]
+    G: dict = {}   # goalie  -> [goals, xg, n]
+    i = 0
+    while i < n:
+        j = i
+        while j < n and date_i[j] == date_i[i]:
+            j += 1
+        for r in range(i, j):                      # read state first: only earlier dates are visible
+            s = S.get(shooter[r])
+            if s is not None:
+                sr[r], sn[r] = (s[0] + m_shooter) / (s[1] + m_shooter), s[2]
+            g = G.get(goalie[r])
+            if g is not None and not empty[r]:
+                gr[r], gn[r] = (g[0] + m_goalie) / (g[1] + m_goalie), g[2]
+        for r in range(i, j):
+            if shooter[r] != -1:
+                s = S.setdefault(shooter[r], [0.0, 0.0, 0])
+                s[0] += goal[r]; s[1] += base_p[r]; s[2] += 1
+            if goalie[r] != -1 and on_goal[r] and not empty[r]:
+                g = G.setdefault(goalie[r], [0.0, 0.0, 0])
+                g[0] += goal[r]; g[1] += base_p[r]; g[2] += 1
+        i = j
+    return df.with_columns(pl.Series("shooter_ratio", sr), pl.Series("shooter_log_n", np.log1p(sn)),
+                           pl.Series("goalie_ratio", gr), pl.Series("goalie_log_n", np.log1p(gn)))
+
+
+def _logit(p):
+    p = np.clip(p, 1e-6, 1 - 1e-6)
+    return np.log(p / (1 - p))
+
+
+def offset_matrix(df: pl.DataFrame) -> np.ndarray:
+    return np.column_stack([np.log(df["shooter_ratio"].to_numpy()), np.log(df["goalie_ratio"].to_numpy())])
+
+
+def fit_offset(df: pl.DataFrame, base_p: np.ndarray, iters: int = 30) -> np.ndarray:
+    """Low-capacity second stage: logit p = logit(base) + b1*log(shooter_ratio) + b2*log(goalie_ratio), fitted by Newton.
+    A boosted second stage with the same inputs did no better and extrapolated badly on cumulative counts."""
+    Z, off, y = offset_matrix(df), _logit(base_p), df["goal"].to_numpy().astype(float)
+    b = np.zeros(Z.shape[1])
+    for _ in range(iters):
+        p = 1 / (1 + np.exp(-(off + Z @ b)))
+        W = p * (1 - p)
+        b += np.linalg.solve((Z * W[:, None]).T @ Z + 1e-6 * np.eye(Z.shape[1]), Z.T @ (y - p))
+    return b
+
+
+def apply_offset(df: pl.DataFrame, base_p: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return 1 / (1 + np.exp(-(_logit(base_p) + offset_matrix(df) @ b)))

@@ -226,3 +226,21 @@ Internal 2024-25 validation moved log loss 0.2156 to 0.2135 and AUC 0.789 to 0.7
 0.88 to 0.89. The gap to MoneyPuck closed by about half but remains. Calibration holds (top decile slightly high:
 0.273 predicted vs 0.256 actual). Remaining differences are likely MoneyPuck's shooter/goalie information and richer
 sequences (e.g. passes), which we do not have. No betting-edge claim.
+
+### Phase 3c: shooter and goalie quality
+
+A second stage adds walk-forward player ratios on top of the stage-1 xG: `shooter_ratio = (goals + m)/(xG + m)` over the
+shooter's earlier attempts, `goalie_ratio` likewise over earlier shots on goal (empty-net shots excluded), both using only
+strictly earlier dates and shrunk toward 1 (m = 40 and 80 xG units). The stage is a two-coefficient logit offset on the
+stage-1 xG fitted on 2024-25. (A boosted second stage using cumulative shot counts extrapolated badly and was dropped.)
+
+| 2026-27 out of sample | log loss | AUC |
+|---|---|---|
+| stage 1 (shot + last event) | 0.22672 | 0.7806 |
+| stage 2 (+ shooter, goalie) | 0.22645 | 0.7815 |
+| MoneyPuck (matched shots) | 0.22523 | 0.7856 |
+
+Fitted slopes on the log ratios: shooter 1.02 (so shooter finishing skill, shrunk, carries real signal), goalie -0.007
+(no usable goalie signal at the shot level). The total gain is small (0.0003 log loss). Shrinkage was picked from a
+coarse grid on 2024-25 validation where the differences were negligible; do not read a lot into it. The gap to MoneyPuck
+remains. `shots.xg` now holds stage-2 values. 2025-26 metrics remain unreported (holdout).

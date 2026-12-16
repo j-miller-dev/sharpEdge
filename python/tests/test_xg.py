@@ -60,3 +60,36 @@ def test_last_event_features():
     assert f["lateral_shift"][1] == 5.0 and f["lateral_shift"][0] == 0.0     # rebound from y=0 to y=5, normalised
     assert f["rush"].to_list() == [0.0, 0.0, 0.0]                              # faceoff / shot / prev in offensive zone
     assert f["score_diff"].to_list() == [0.0, 0.0, -1.0]                       # away shooter, home already scored once
+
+
+def _identity_frame():
+    d1, d2 = dt.date(2025, 1, 1), dt.date(2025, 1, 2)
+    return pl.DataFrame(dict(date=[d1, d1, d2, d2], shooter_id=[1, 1, 1, 2], goalie_id=[9, 9, 9, 9], goal=[1, 0, 0, 0],
+                             outcome=["goal", "save", "save", "miss"], empty_net=[0.0] * 4))
+
+
+def test_identity_features_use_only_earlier_dates():
+    df = _identity_frame()
+    base = np.full(4, 0.1)
+    f = xg.identity_features(df, base, m_shooter=1.0, m_goalie=1.0)
+    # day-1 shots see no history; same-day results must not leak into each other
+    assert f["shooter_ratio"][:2].to_list() == [1.0, 1.0] and f["goalie_ratio"][:2].to_list() == [1.0, 1.0]
+    # day 2, shooter 1: 1 goal from 0.2 expected -> (1+1)/(0.2+1)
+    assert abs(f["shooter_ratio"][2] - 2 / 1.2) < 1e-9 and f["shooter_ratio"][3] == 1.0   # shooter 2 is new
+    # goalie: 1 goal against from 0.2 expected on-goal xG
+    assert abs(f["goalie_ratio"][3] - 2 / 1.2) < 1e-9
+    # changing a day-2 outcome cannot change day-2 features
+    df2 = df.with_columns(pl.Series("goal", [1, 0, 1, 1]))
+    f2 = xg.identity_features(df2, base, 1.0, 1.0)
+    assert f2["shooter_ratio"].to_list() == f["shooter_ratio"].to_list()
+
+
+def test_offset_recovers_known_slope():
+    rng = np.random.default_rng(1)
+    n = 60000
+    base = rng.uniform(0.02, 0.3, n)
+    sr, gr = np.exp(rng.normal(0, 0.2, n)), np.exp(rng.normal(0, 0.2, n))
+    p = 1 / (1 + np.exp(-(np.log(base / (1 - base)) + 1.5 * np.log(sr))))
+    df = pl.DataFrame(dict(shooter_ratio=sr, goalie_ratio=gr, goal=(rng.random(n) < p).astype(int)))
+    b = xg.fit_offset(df, base)
+    assert abs(b[0] - 1.5) < 0.2 and abs(b[1]) < 0.2

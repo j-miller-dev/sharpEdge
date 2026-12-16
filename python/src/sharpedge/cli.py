@@ -174,11 +174,23 @@ def run_xg(args: argparse.Namespace) -> None:
         print("calibration (out of sample, deciles):")
         for r in xg.calibration_table(test["goal"].to_numpy(), p_test):
             print(f"  bin {r['bin']}: n={r['n']:>6} predicted {r['mean_p']:.4f} actual {r['rate']:.4f}")
+        # --- stage 2: shooter finishing and goalie quality (walk-forward ratios, logit offset on the stage-1 xG) ---
+        p_train = xg.cross_fitted(train)
+        base_all = np.empty(df.height)
+        base_all[train_mask], base_all[~train_mask] = p_train, p_test
+        full = xg.identity_features(df, base_all, args.m_shooter, args.m_goalie)
+        coef = xg.fit_offset(full.filter(train_mask), p_train)
+        p2_test = xg.apply_offset(full.filter(~train_mask), p_test, coef)
+        print(f"stage 2 coefficients: shooter {coef[0]:.3f}, goalie {coef[1]:.3f} (on log ratio)")
+        live_m = (test["season"] == 20262027).to_numpy()
+        yl = test["goal"].to_numpy()[live_m]
+        print("  2026-27 stage 1:", json.dumps(xg.score(yl, p_test[live_m])))
+        print("  2026-27 stage 2:", json.dumps(xg.score(yl, p2_test[live_m])))
         live = test.filter(test["season"] == 20262027)
-        cmp = xg.compare_moneypuck(conn, live, p_test[(test["season"] == 20262027).to_numpy()], [2026])
+        cmp = xg.compare_moneypuck(conn, live, p2_test[live_m], [2026])
         print("vs MoneyPuck on matched 2026-27 shots:", json.dumps(cmp, indent=1))
         if args.save:
-            p_all = np.concatenate([xg.cross_fitted(train), p_test])
+            p_all = np.concatenate([xg.apply_offset(full.filter(train_mask), p_train, coef), p2_test])
             order = np.concatenate([np.where(train_mask)[0], np.where(~train_mask)[0]])
             rows = [(float(p), int(g), int(e)) for p, g, e in zip(p_all, df["game_id"].to_numpy()[order], df["event_id"].to_numpy()[order])]
             with conn.cursor() as cur:
@@ -226,6 +238,8 @@ def main(argv: list[str] | None = None) -> None:
     pe.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     xg_ = sub.add_parser("xg", help="Fit the xG model on 2024-25 shots; score later seasons and compare with MoneyPuck")
     xg_.add_argument("--save", action="store_true", help="write xg into the shots table")
+    xg_.add_argument("--m-shooter", type=float, default=40.0, help="shrinkage (in xG units) for shooter finishing ratio")
+    xg_.add_argument("--m-goalie", type=float, default=80.0)
     xg_.add_argument("--include-holdout-season", action="store_true")
     xg_.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     args = p.parse_args(argv)
