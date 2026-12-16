@@ -188,3 +188,23 @@ Findings and caveats:
 - Opponent covariance is negative for every stat (score effects), so `game_sd` is clamped to 0; the engine cannot represent negative cross-team correlation.
 - Assists and points show strong teammate covariance (team_sd 0.4-0.45), which matters for same-game/joint outcomes, but the marginal engine is slightly *worse* than Poisson there: the fit asks for env variance the marginal excess CV does not support (c < 0). Treat marginals for these stats as Poisson; use team_sd only for joint questions.
 - Calibration is only valid with the walk-forward EWMA rate estimator used to fit it. No market odds are involved, so none of this shows a betting edge.
+
+## Phase 3: expected goals (xG)
+
+`sharpedge xg [--save]` fits a gradient-boosted classifier (`python/src/sharpedge/xg.py`) on our own NHL play-by-play
+unblocked attempts (shots on goal, misses, goals; shootouts excluded). Features: distance, angle, coordinates, shot type,
+strength state, empty net, rebound proxy (time since the team's previous attempt), period and clock.
+Trained on **2024-25 only**; 2025-26 and 2026-27 are scored out of sample. The 2025-26 season is the final holdout, so the
+CLI does not print its metrics (xG values for it are still saved with `--save`, produced by the 2024-25 model).
+
+| 2026-27, out of sample, 37,868 matched shots | log loss | Brier | AUC | Σxg / goals |
+|---|---|---|---|---|
+| ours | 0.2293 | 0.0627 | 0.773 | 1.013 |
+| MoneyPuck | 0.2252 | 0.0617 | 0.786 | 1.002 |
+
+Honest read: ours is calibrated (deciles within noise) but **worse than MoneyPuck** (correlation 0.88). MoneyPuck sees
+non-shot events (rush, lateral/cross-ice passes, rebound angle) and we only have shot rows. Internal tuning on 2024-25
+(train Oct-Feb, validate Mar-Jun): logistic AUC 0.765, boosted 0.789; hyperparameters barely mattered.
+`shots.xg` holds cross-fitted values for 2024-25 (4 game-block folds) and 2024-25-model values afterwards.
+Next steps: add last-event features from the full play-by-play, then test whether team xG ratings improve the game model.
+This shows nothing about betting edge yet.

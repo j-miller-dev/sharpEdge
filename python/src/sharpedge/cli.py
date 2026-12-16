@@ -154,6 +154,39 @@ def run_props_calibrate(args: argparse.Namespace) -> None:
                 print("  saved.")
 
 
+def run_xg(args: argparse.Namespace) -> None:
+    import json
+    import numpy as np
+    from . import xg
+    with psycopg.connect(args.database_url) as conn:
+        df = xg.featurize(xg.load_shots(conn))
+        train_mask = (df["date"] < date.fromisoformat(xg.TRAIN_END)).to_numpy()
+        train, test = df.filter(train_mask), df.filter(~train_mask)
+        print(f"{df.height:,} unblocked attempts; train {train.height:,} (before {xg.TRAIN_END}), out-of-sample {test.height:,}")
+        model = xg.fit_boosted(xg.matrix(train), train["goal"].to_numpy())
+        p_test = model.predict_proba(xg.matrix(test))[:, 1]
+        for season in sorted(set(test["season"].to_list())):
+            m = (test["season"] == season).to_numpy()
+            if season >= 20252026 and not args.include_holdout_season and season == 20252026:
+                print(f"  season {season}: skipped in the report (final holdout season); xG still saved with --save")
+                continue
+            print(f"  season {season}:", json.dumps(xg.score(test["goal"].to_numpy()[m], p_test[m])))
+        print("calibration (out of sample, deciles):")
+        for r in xg.calibration_table(test["goal"].to_numpy(), p_test):
+            print(f"  bin {r['bin']}: n={r['n']:>6} predicted {r['mean_p']:.4f} actual {r['rate']:.4f}")
+        live = test.filter(test["season"] == 20262027)
+        cmp = xg.compare_moneypuck(conn, live, p_test[(test["season"] == 20262027).to_numpy()], [2026])
+        print("vs MoneyPuck on matched 2026-27 shots:", json.dumps(cmp, indent=1))
+        if args.save:
+            p_all = np.concatenate([xg.cross_fitted(train), p_test])
+            order = np.concatenate([np.where(train_mask)[0], np.where(~train_mask)[0]])
+            rows = [(float(p), int(g), int(e)) for p, g, e in zip(p_all, df["game_id"].to_numpy()[order], df["event_id"].to_numpy()[order])]
+            with conn.cursor() as cur:
+                cur.executemany("UPDATE shots SET xg = %s WHERE game_id = %s AND event_id = %s", rows)
+            conn.commit()
+            print(f"saved xG for {len(rows):,} shots (2024-25 cross-fitted; later seasons from the 2024-25 model)")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="sharpedge")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -189,10 +222,16 @@ def main(argv: list[str] | None = None) -> None:
     pc_.add_argument("--bootstrap", type=int, default=200)
     pc_.add_argument("--save", action="store_true")
     pc_.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
+    xg_ = sub.add_parser("xg", help="Fit the xG model on 2024-25 shots; score later seasons and compare with MoneyPuck")
+    xg_.add_argument("--save", action="store_true", help="write xg into the shots table")
+    xg_.add_argument("--include-holdout-season", action="store_true")
+    xg_.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     args = p.parse_args(argv)
     if not args.database_url:
         p.error("set DATABASE_URL or pass --database-url")
 
+    if args.cmd == "xg":
+        return run_xg(args)
     if args.cmd == "props":
         return run_props(args)
     if args.cmd == "props-calibrate":

@@ -1,0 +1,143 @@
+"""Expected-goals (xG) model fitted on our own NHL play-by-play shots.
+
+Unit of analysis: an unblocked shot attempt (shot on goal, missed shot, goal), shootouts excluded. Blocked attempts are
+used only as context (rebound/pace features), never as rows, to match how MoneyPuck defines xG.
+Features come from the `shots` table only: location, shot type, strength state, empty net, and the time since the
+shooting team's previous attempt (a rebound proxy). No shooter or goalie identity: that is a later, separate question,
+because identity features need careful out-of-time handling.
+"""
+from __future__ import annotations
+
+import numpy as np
+import polars as pl
+
+NET_X = 89.0
+
+SHOTS_SQL = """
+WITH s AS (
+  SELECT sh.game_id, sh.event_id, g.starts_at::date AS date, g.season, sh.period, sh.seconds_into_period AS sec,
+         sh.team_id, (sh.team_id = g.home_team_id) AS is_home, sh.shooter_id, sh.goalie_id, sh.x, sh.y,
+         COALESCE(sh.shot_type, 'unknown') AS shot_type, sh.outcome, sh.situation_code, sh.home_defending_side,
+         sh.seconds_into_period - LAG(sh.seconds_into_period) OVER w AS dt_prev_team,
+         LAG(sh.outcome) OVER w AS prev_outcome, LAG(sh.period) OVER w AS prev_period
+  FROM shots sh JOIN games g ON g.id = sh.game_id
+  WHERE g.game_type = 2 AND sh.period_type <> 'SO'
+  WINDOW w AS (PARTITION BY sh.game_id, sh.team_id ORDER BY sh.period, sh.seconds_into_period, sh.event_id)
+)
+SELECT * FROM s WHERE outcome <> 'block' AND x IS NOT NULL AND y IS NOT NULL AND situation_code IS NOT NULL
+ORDER BY date, game_id, event_id
+"""
+
+CAT = ["wrist", "slap", "snap", "backhand", "tip-in", "deflected", "wrap-around", "unknown"]
+FEATURES = ["dist", "angle", "abs_y", "x_n", "log_dist", "empty_net", "skater_diff", "own_skaters", "opp_skaters",
+            "rebound", "dt_prev", "period", "sec_in_period", "behind_net", *[f"type_{c}" for c in CAT]]
+
+
+def load_shots(conn) -> pl.DataFrame:
+    cur = conn.execute(SHOTS_SQL)
+    df = pl.DataFrame(cur.fetchall(), schema=[c.name for c in cur.description], orient="row")
+    return df.with_columns(pl.col("date").cast(pl.Date))
+
+
+def featurize(df: pl.DataFrame) -> pl.DataFrame:
+    """Add model features. Coordinates are flipped so every shot attacks the +x net at (89, 0)."""
+    sit = df["situation_code"].to_list()
+    is_home = df["is_home"].to_numpy()
+    away_g, away_s, home_s, home_g = (np.array([int(c[i]) for c in sit]) for i in range(4))
+    own_s, opp_s = np.where(is_home, home_s, away_s), np.where(is_home, away_s, home_s)
+    opp_g = np.where(is_home, away_g, home_g)
+    defend_left = (df["home_defending_side"].to_numpy() == "left")
+    attacks_pos = np.where(is_home, defend_left, ~defend_left)
+    sign = np.where(attacks_pos, 1.0, -1.0)
+    x_n, y_n = df["x"].to_numpy() * sign, df["y"].to_numpy() * sign
+    dx, dy = NET_X - x_n, y_n
+    dist = np.hypot(dx, dy)
+    angle = np.degrees(np.arctan2(np.abs(dy), dx))   # 0 = straight on, >90 = behind goal line
+    dt = df["dt_prev_team"].fill_null(999).to_numpy().astype(float)
+    same_period = (df["prev_period"].fill_null(-1).to_numpy() == df["period"].to_numpy())
+    dt = np.where(same_period, dt, 999.0)
+    type_cols = {f"type_{c}": (df["shot_type"].to_numpy() == c).astype(float) for c in CAT}
+    known = np.isin(df["shot_type"].to_numpy(), CAT)
+    type_cols["type_unknown"] = np.where(known, type_cols["type_unknown"], 1.0)
+    return df.with_columns(
+        pl.Series("dist", dist), pl.Series("angle", angle), pl.Series("abs_y", np.abs(dy)), pl.Series("x_n", x_n),
+        pl.Series("log_dist", np.log1p(dist)), pl.Series("empty_net", (opp_g == 0).astype(float)),
+        pl.Series("skater_diff", (own_s - opp_s).astype(float)), pl.Series("own_skaters", own_s.astype(float)),
+        pl.Series("opp_skaters", opp_s.astype(float)), pl.Series("rebound", (dt <= 3).astype(float)),
+        pl.Series("dt_prev", np.minimum(dt, 60.0)), pl.Series("period", np.minimum(df["period"].to_numpy(), 4).astype(float)),
+        pl.Series("sec_in_period", df["sec"].to_numpy().astype(float)), pl.Series("behind_net", (dx <= 0).astype(float)),
+        pl.Series("goal", (df["outcome"].to_numpy() == "goal").astype(int)),
+        *[pl.Series(k, v) for k, v in type_cols.items()],
+    )
+
+
+def matrix(df: pl.DataFrame) -> np.ndarray:
+    return df.select(FEATURES).to_numpy().astype(float)
+
+
+def fit_logistic(X, y, C: float = 1.0):
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    return make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=2000)).fit(X, y)
+
+
+def fit_boosted(X, y, **kw):
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    params = dict(max_iter=300, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=200, l2_regularization=1.0, random_state=0)
+    params.update(kw)
+    return HistGradientBoostingClassifier(**params).fit(X, y)
+
+
+def score(y, p) -> dict:
+    """Log loss, Brier, AUC and calibration slope-ish summaries (sum p / sum y)."""
+    from sklearn.metrics import log_loss, roc_auc_score
+    p = np.clip(p, 1e-6, 1 - 1e-6)
+    return {"n": int(len(y)), "log_loss": float(log_loss(y, p)), "brier": float(np.mean((p - y) ** 2)),
+            "auc": float(roc_auc_score(y, p)), "sum_p_over_goals": float(p.sum() / max(y.sum(), 1))}
+
+
+def calibration_table(y, p, bins: int = 10) -> list[dict]:
+    edges = np.quantile(p, np.linspace(0, 1, bins + 1))
+    which = np.clip(np.searchsorted(edges, p, side="right") - 1, 0, bins - 1)
+    return [{"bin": b, "n": int((which == b).sum()), "mean_p": float(p[which == b].mean()), "rate": float(y[which == b].mean())}
+            for b in range(bins) if (which == b).any()]
+
+
+TRAIN_END = "2025-07-01"      # train on the 2024-25 season only; later seasons are scored out of sample
+MP_JOIN_SQL = """
+SELECT m.nhl_game_id AS game_id, m.shooter_id, m.game_seconds, m.xg AS mp_xg, m.goal AS mp_goal
+FROM mp_shots m WHERE m.season = ANY(%s) AND m.shooter_id IS NOT NULL
+"""
+
+
+def cross_fitted(df: pl.DataFrame, folds: int = 4, **kw) -> np.ndarray:
+    """Out-of-fold probabilities for rows with fold = contiguous blocks of games (no game is split across folds)."""
+    X, y = matrix(df), df["goal"].to_numpy()
+    games = df["game_id"].to_numpy()
+    order = np.unique(games)                      # ids ascend with date within a season
+    fold_of = {g: min(i * folds // len(order), folds - 1) for i, g in enumerate(order)}
+    f = np.array([fold_of[g] for g in games])
+    p = np.zeros(len(y))
+    for k in range(folds):
+        m = fit_boosted(X[f != k], y[f != k], **kw)
+        p[f == k] = m.predict_proba(X[f == k])[:, 1]
+    return p
+
+
+def compare_moneypuck(conn, df: pl.DataFrame, p: np.ndarray, mp_seasons: list[int]) -> dict:
+    """Score our xG and MoneyPuck's on the shots that match one-to-one on (game, shooter, game second)."""
+    cur = conn.execute(MP_JOIN_SQL, (mp_seasons,))
+    mp = pl.DataFrame(cur.fetchall(), schema=[c.name for c in cur.description], orient="row")
+    mine = df.with_columns(pl.Series("p", p),
+                           ((pl.col("period") - 1) * 1200 + pl.col("sec_in_period")).cast(pl.Int64).alias("game_seconds"))
+    key = ["game_id", "shooter_id", "game_seconds"]
+    mp = mp.with_columns(pl.col("game_seconds").cast(pl.Int64), pl.col("game_id").cast(pl.Int64), pl.col("shooter_id").cast(pl.Int64))
+    mine = mine.with_columns(pl.col("game_id").cast(pl.Int64), pl.col("shooter_id").cast(pl.Int64))
+    a = mine.group_by(key).agg(pl.len().alias("n_a"), pl.col("p").first(), pl.col("goal").first())
+    b = mp.group_by(key).agg(pl.len().alias("n_b"), pl.col("mp_xg").first())
+    j = a.join(b, on=key).filter((pl.col("n_a") == 1) & (pl.col("n_b") == 1)).drop_nulls("mp_xg")
+    y = j["goal"].to_numpy()
+    return {"matched": j.height, "ours_total": int(mine.height), "mp_total": int(mp.height),
+            "ours": score(y, j["p"].to_numpy()), "moneypuck": score(y, j["mp_xg"].to_numpy()),
+            "corr": float(np.corrcoef(j["p"].to_numpy(), j["mp_xg"].to_numpy())[0, 1])}
