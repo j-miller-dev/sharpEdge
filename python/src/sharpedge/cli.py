@@ -57,8 +57,26 @@ def run_backtest(args: argparse.Namespace) -> None:
         best, tuned = ranked[0]
         print(f"\nChosen: half_life={best.half_life_days} ridge={best.ridge}  (baseline brier={tuned.baseline_brier:.4f} log_loss={tuned.baseline_log_loss:.4f})")
 
+        blend = None
+        if args.xg:
+            ranked_x = experiment.tune_xg(games, best)
+            print("\nxG blend tuning (2022-2023, best five by log loss; goals-only is the row above):")
+            for b, r in ranked_x[:5]:
+                print(f"  weight={b.weight} kind={b.kind} half_life={b.half_life_days}  brier={r.brier:.4f} log_loss={r.log_loss:.4f}")
+            blend = ranked_x[0][0]
+            print(f"Chosen blend: {blend}")
+            if ranked_x[0][1].log_loss >= tuned.log_loss:
+                print("  (no tune-season improvement over goals only; blend reported anyway for transparency)")
+
         for split in splits:
             start, end = experiment.window(split)
+            if blend:
+                r0, r1 = walk_forward(games, start, end, best), walk_forward(games, start, end, best, xg=blend)
+                d = experiment.paired_difference(r1, r0)
+                print(f"{split:>9} n={r0.preds.height}: goals-only log_loss={r0.log_loss:.4f} brier={r0.brier:.4f} | "
+                      f"with xG log_loss={r1.log_loss:.4f} brier={r1.brier:.4f} | paired log-loss diff {d['mean']:+.5f} "
+                      f"(95% CI {d['lo']:+.5f}, {d['hi']:+.5f}; negative favours xG)")
+                continue
             r = walk_forward(games, start, end, best)
             if not r.preds.height:
                 print(f"{split}: no games"); continue
@@ -211,6 +229,7 @@ def main(argv: list[str] | None = None) -> None:
     mp.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     mp.add_argument("--cache-dir", default=os.environ.get("SHARPEDGE_CACHE", ".cache/moneypuck"))
     bt = sub.add_parser("backtest", help="Walk-forward backtest of the Poisson baseline (validate + live; --final for the holdout)")
+    bt.add_argument("--xg", action="store_true", help="also tune and report the expected-goals blend")
     bt.add_argument("--final", action="store_true", help="Evaluate the untouched holdout season. Do this once.")
     bt.add_argument("--save", action="store_true", help="Write model_versions / evaluations rows")
     bt.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))

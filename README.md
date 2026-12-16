@@ -244,3 +244,21 @@ Fitted slopes on the log ratios: shooter 1.02 (so shooter finishing skill, shrun
 (no usable goalie signal at the shot level). The total gain is small (0.0003 log loss). Shrinkage was picked from a
 coarse grid on 2024-25 validation where the differences were negligible; do not read a lot into it. The gap to MoneyPuck
 remains. `shots.xg` now holds stage-2 values. 2025-26 metrics remain unreported (holdout).
+
+## Phase 3d: team xG ratings in the moneyline model
+
+`sharpedge backtest --xg` adds a second Poisson attack/defence model fitted on MoneyPuck's game-level expected goals
+(`mp_team_games.xg_for`, raw or score-and-venue-adjusted) and blends it with the goals model in log space:
+`lambda = lambda_goals^(1-w) * (scale * lambda_xg)^w`, where `scale` matches xG to the training regulation-goal level (xG includes extra time).
+MoneyPuck's game xG covers every season, so the blend is tuned on 2022-23 and judged on 2024-25 and 2026-27 as before.
+(Our own xG exists only from 2024-25, so it cannot be tuned this way; MoneyPuck's is used here and is credited to MoneyPuck.com.)
+
+| split | goals only (log loss) | with xG | paired difference (95% CI, negative favours xG) |
+|---|---|---|---|
+| tune 2022-23 (chosen on this) | 0.6610 | 0.6604 | n/a |
+| validate 2024-25, n=1,312 | 0.6674 | 0.6678 | +0.0004 (-0.0012, +0.0020) |
+| live 2026-27, n=459 | 0.6707 | 0.6685 | -0.0022 (-0.0046, +0.0003) |
+
+Chosen blend: weight 0.25, score/venue-adjusted xG, half-life 180 days. **Conclusion: no demonstrated improvement.**
+The tune gain is within noise, validation is flat/slightly worse, and the live gain's interval includes zero. The
+2025-26 holdout was not touched. The moneyline model still has no market comparison, so there is no evidence of a betting edge.

@@ -116,3 +116,25 @@ def test_metrics():
     assert metrics.log_loss([0.5], [1]) == pytest.approx(np.log(2))
     rel = metrics.reliability([0.1, 0.12, 0.9], [0, 0, 1])
     assert sum(b["n"] for b in rel) == 3
+
+
+def test_xg_blend_uses_xg_and_zero_weight_matches_goals_only():
+    from sharpedge.backtest import XgBlend
+    att, dfn, mu, home, h, a, hg, ag = simulate(4000, seed=3)
+    n = len(h)
+    rng = np.random.default_rng(5)
+    lh = np.exp(mu + home + att[h] - dfn[a]); la = np.exp(mu + att[a] - dfn[h])
+    df = pl.DataFrame({"game_id": np.arange(n), "date": [dt.date(2024, 1, 1) + dt.timedelta(days=int(i // 10)) for i in range(n)],
+                       "season": 2024, "home_id": h, "away_id": a, "home_goals": hg, "away_goals": ag, "ice_time": 3600.0,
+                       "home_won": hg > ag, "home_xg": lh * np.exp(rng.normal(0, 0.05, n)), "away_xg": la * np.exp(rng.normal(0, 0.05, n)),
+                       "home_xg_adj": lh, "away_xg_adj": la}).filter(pl.col("home_goals") != pl.col("away_goals"))
+    df = regulation_frame(df)
+    start, end = dt.date(2024, 9, 1), dt.date(2025, 6, 1)
+    p = Params(None, 5.0)
+    r0 = walk_forward(df, start, end, p)
+    rz = walk_forward(df, start, end, p, xg=XgBlend(weight=0.0))
+    assert r0.preds["p"].to_list() == rz.preds["p"].to_list()
+    r1 = walk_forward(df, start, end, p, xg=XgBlend(weight=1.0, kind="adj", half_life_days=None))
+    assert r1.preds.height == r0.preds.height and r1.preds["p"].to_list() != r0.preds["p"].to_list()
+    # xG here is noiseless expected goals, so a model fitted on it should score at least as well as one fitted on goals
+    assert r1.log_loss <= r0.log_loss + 1e-3

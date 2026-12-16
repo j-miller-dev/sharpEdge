@@ -81,7 +81,9 @@ class PoissonModel:
 
     def outcome_probs(self, home_id, away_id) -> dict:
         """P(home wins in regulation), P(regulation tie), P(away wins in regulation) and P(home wins the game)."""
-        lh, la = self.expected_goals(home_id, away_id)
+        return self.probs_from_lambdas(*self.expected_goals(home_id, away_id))
+
+    def probs_from_lambdas(self, lh: float, la: float) -> dict:
         k = np.arange(MAX_GOALS + 1)
         grid = np.outer(poisson.pmf(k, lh), poisson.pmf(k, la))
         grid /= grid.sum()

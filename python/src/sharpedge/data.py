@@ -10,6 +10,8 @@ from .backtest import regulation_frame
 GAMES_SQL = """
 SELECT g.id AS game_id, g.starts_at::date AS date, g.season, g.home_team_id AS home_id, g.away_team_id AS away_id,
        hm.goals_for AS home_goals, am.goals_for AS away_goals, hm.ice_time AS ice_time,
+       hm.xg_for AS home_xg, am.xg_for AS away_xg,
+       hm.score_venue_adj_xg_for AS home_xg_adj, am.score_venue_adj_xg_for AS away_xg_adj,
        (g.home_score > g.away_score) AS home_won
 FROM games g
 JOIN mp_team_games hm ON hm.nhl_game_id = g.id AND hm.situation = 'all' AND hm.is_home
