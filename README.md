@@ -208,3 +208,21 @@ non-shot events (rush, lateral/cross-ice passes, rebound angle) and we only have
 `shots.xg` holds cross-fitted values for 2024-25 (4 game-block folds) and 2024-25-model values afterwards.
 Next steps: add last-event features from the full play-by-play, then test whether team xG ratings improve the game model.
 This shows nothing about betting edge yet.
+
+### Phase 3b: full play-by-play and last-event features
+
+The raw play-by-play was already stored, so no new downloads. `sharpedge pbp-extract` flattens it into `play_events`
+(1.07M events across 3,327 games; migration `..._000008`; idempotent). The xG model now also uses the immediately
+preceding event of any type: its type, whether it was the same team's, time since, where it happened, distance and speed
+moved, a rush flag (event within 4s in the neutral/defensive zone), rebound lateral shift, and score state.
+
+| 2026-27 out of sample, 37,868 matched shots | log loss | Brier | AUC |
+|---|---|---|---|
+| ours, shots only | 0.2293 | 0.0627 | 0.773 |
+| ours, + last event | 0.2271 | 0.0623 | 0.780 |
+| MoneyPuck | 0.2252 | 0.0617 | 0.786 |
+
+Internal 2024-25 validation moved log loss 0.2156 to 0.2135 and AUC 0.789 to 0.795. Correlation with MoneyPuck rose
+0.88 to 0.89. The gap to MoneyPuck closed by about half but remains. Calibration holds (top decile slightly high:
+0.273 predicted vs 0.256 actual). Remaining differences are likely MoneyPuck's shooter/goalie information and richer
+sequences (e.g. passes), which we do not have. No betting-edge claim.

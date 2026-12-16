@@ -222,6 +222,8 @@ def main(argv: list[str] | None = None) -> None:
     pc_.add_argument("--bootstrap", type=int, default=200)
     pc_.add_argument("--save", action="store_true")
     pc_.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
+    pe = sub.add_parser("pbp-extract", help="Flatten stored play-by-play payloads into the play_events table")
+    pe.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     xg_ = sub.add_parser("xg", help="Fit the xG model on 2024-25 shots; score later seasons and compare with MoneyPuck")
     xg_.add_argument("--save", action="store_true", help="write xg into the shots table")
     xg_.add_argument("--include-holdout-season", action="store_true")
@@ -230,6 +232,11 @@ def main(argv: list[str] | None = None) -> None:
     if not args.database_url:
         p.error("set DATABASE_URL or pass --database-url")
 
+    if args.cmd == "pbp-extract":
+        from . import pbp
+        with psycopg.connect(args.database_url) as conn:
+            print(f"inserted {pbp.extract(conn):,} events")
+        return
     if args.cmd == "xg":
         return run_xg(args)
     if args.cmd == "props":

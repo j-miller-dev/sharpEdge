@@ -11,7 +11,9 @@ def frame(**over):
                 sec=[100, 102, 500], team_id=[10, 10, 20], is_home=[True, True, False], shooter_id=[1, 1, 2], goalie_id=[9, 9, 8],
                 x=[-69, -85, 69], y=[0, 5, -3], shot_type=["wrist", "tip-in", "weird"], outcome=["save", "goal", "miss"],
                 situation_code=["1551", "1551", "1560"], home_defending_side=["right", "right", "right"],
-                dt_prev_team=[None, 2, None], prev_outcome=[None, "save", None], prev_period=[None, 1, None])
+                dt_prev_team=[None, 2, None], prev_outcome=[None, "save", None], prev_period=[None, 1, None],
+                prev_type=["faceoff", "shot-on-goal", "giveaway"], prev_team=[20, 10, 10], prev_x=[0, -69, 40], prev_y=[0, 0, 10],
+                ev_prev_period=[1, 1, 1], prev_sec=[100, 100, 498], home_goals=[0, 0, 1], away_goals=[0, 0, 0])
     base.update(over)
     return pl.DataFrame(base)
 
@@ -48,3 +50,13 @@ def test_score_metrics_and_calibration_are_sane():
     assert s["auc"] > 0.6 and 0.9 < s["sum_p_over_goals"] < 1.1
     tab = xg.calibration_table(y, p)
     assert all(abs(r["mean_p"] - r["rate"]) < 0.04 for r in tab)
+
+
+def test_last_event_features():
+    f = xg.featurize(frame())
+    assert f["prev_faceoff"].to_list() == [1.0, 0.0, 0.0] and f["prev_shot-on-goal"][1] == 1.0 and f["prev_giveaway"][2] == 1.0
+    assert f["prev_same_team"].to_list() == [0.0, 1.0, 0.0]
+    assert f["dt_any"].to_list() == [0.0, 2.0, 2.0]
+    assert f["lateral_shift"][1] == 5.0 and f["lateral_shift"][0] == 0.0     # rebound from y=0 to y=5, normalised
+    assert f["rush"].to_list() == [0.0, 0.0, 0.0]                              # faceoff / shot / prev in offensive zone
+    assert f["score_diff"].to_list() == [0.0, 0.0, -1.0]                       # away shooter, home already scored once
