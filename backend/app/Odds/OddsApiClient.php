@@ -34,7 +34,7 @@ class OddsApiClient
         $response = Http::baseUrl(config('odds.base_url'))
             ->timeout(20)
             ->retry(2, 500, $this->shouldRetry(...), throw: false)
-            ->get('sports/'.config('odds.sport').'/odds', $params + ['apiKey' => $key]);
+            ->get('sports/'.config('odds.sport').'/odds', $this->withKey($params, $key));
 
         $header = fn (string $name) => $response->header($name) !== '' ? (int) $response->header($name) : null;
 
@@ -71,7 +71,7 @@ class OddsApiClient
         $response = Http::baseUrl(config('odds.base_url'))
             ->timeout(30)
             ->retry(2, 500, $this->shouldRetry(...), throw: false)
-            ->get('historical/sports/'.config('odds.sport').'/odds', $params + ['apiKey' => $key]);
+            ->get('historical/sports/'.config('odds.sport').'/odds', $this->withKey($params, $key));
 
         $header = fn (string $name) => $response->header($name) !== '' ? (int) $response->header($name) : null;
         $ok = $response->successful();
@@ -92,5 +92,11 @@ class OddsApiClient
     {
         return $e instanceof \Illuminate\Http\Client\ConnectionException
             || ($e instanceof \Illuminate\Http\Client\RequestException && $e->response->serverError());
+    }
+
+    /** When the key is supplied by a network proxy that injects the auth header, the placeholder must not be sent as a query parameter. */
+    private function withKey(array $params, string $key): array
+    {
+        return $key === 'proxy-injected' ? $params : $params + ['apiKey' => $key];
     }
 }
